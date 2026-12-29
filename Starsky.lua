@@ -53,6 +53,7 @@ local slotContainer,slotNameBox
 local refreshSlots=function() end; local refreshSelectors=function() end; local updateFov=function() end
 local saveGlobal,loadGlobal,saveMap,loadMap; local touchConfig=function() end
 local hitboxStore,hitboxActive={},false
+local specHud,specAvatar,specName,specCountLbl,specAvatarStroke
 
 local function refreshAccent() for _,f in ipairs(accentBinds) do pcall(f) end end
 local function refreshBg() for _,b in ipairs(bgBinds) do pcall(function() local i=b.inst; if b.mode=="panel" or b.mode=="mini" then i.BackgroundColor3=BG() elseif b.mode=="section" then i.BackgroundColor3=BG():Lerp(Color3.new(1,1,1),0.06) elseif b.mode=="row" then i.BackgroundColor3=BG():Lerp(Color3.new(1,1,1),0.11) elseif b.mode=="trackOff" then i.BackgroundColor3=BG():Lerp(Color3.new(1,1,1),0.22) end end) end end
@@ -243,20 +244,29 @@ local function closeAll()
 end
 closeBtn.MouseButton1Click:Connect(closeAll)
 
-local specHud=new("Frame",{AnchorPoint=Vector2.new(0.5,0),Size=UDim2.fromOffset(210,0),AutomaticSize=Enum.AutomaticSize.Y,Position=UDim2.new(0.5,0,0,20),BackgroundColor3=Color3.fromRGB(12,18,48),BorderSizePixel=0,Visible=false,ZIndex=45},gui)
+-- SPECTATE HUD — bar horizontal ringkas, tengah bawah
+specHud=new("Frame",{AnchorPoint=Vector2.new(0.5,1),Size=UDim2.fromOffset(300,58),Position=UDim2.new(0.5,0,1,-18),BackgroundColor3=Color3.fromRGB(12,18,48),BorderSizePixel=0,Visible=false,ZIndex=45},gui)
 co(specHud,14); st(specHud,Color3.fromRGB(139,92,246),1.5,0.2); bindBg(specHud,"panel")
-new("UIPadding",{PaddingTop=UDim.new(0,10),PaddingBottom=UDim.new(0,10),PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,10)},specHud)
-new("UIListLayout",{Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder,HorizontalAlignment=Enum.HorizontalAlignment.Center},specHud)
-local specAvatar=new("ImageLabel",{Size=UDim2.fromOffset(96,96),BackgroundColor3=Color3.fromRGB(30,40,90),BorderSizePixel=0,Image="",ScaleType=Enum.ScaleType.Crop,LayoutOrder=1,ZIndex=46},specHud); co(specAvatar,48)
-local specAvatarStroke=new("UIStroke",{Color=Color3.fromRGB(139,92,246),Thickness=2,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},specAvatar)
+new("UIPadding",{PaddingTop=UDim.new(0,8),PaddingBottom=UDim.new(0,8),PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,10)},specHud)
+new("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder,VerticalAlignment=Enum.VerticalAlignment.Center},specHud)
+
+specAvatar=new("ImageLabel",{Size=UDim2.fromOffset(42,42),BackgroundColor3=Color3.fromRGB(30,40,90),BorderSizePixel=0,Image="",ScaleType=Enum.ScaleType.Crop,LayoutOrder=1,ZIndex=46},specHud)
+co(specAvatar,21)
+specAvatarStroke=new("UIStroke",{Color=Color3.fromRGB(139,92,246),Thickness=1.5,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},specAvatar)
 table.insert(accentBinds,function() specAvatarStroke.Color=A() end)
-local specName=new("TextLabel",{Size=UDim2.new(1,0,0,22),BackgroundTransparency=1,Text="-",Font=FB,TextSize=14,TextColor3=Color3.new(1,1,1),TextXAlignment=Enum.TextXAlignment.Center,LayoutOrder=2,ZIndex=46},specHud)
-local specBtnRow=new("Frame",{Size=UDim2.new(1,0,0,32),BackgroundTransparency=1,LayoutOrder=3,ZIndex=46},specHud)
-new("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder,HorizontalAlignment=Enum.HorizontalAlignment.Center,VerticalAlignment=Enum.VerticalAlignment.Center},specBtnRow)
-local specPrevBtn=new("TextButton",{Size=UDim2.fromOffset(36,30),BackgroundColor3=Color3.fromRGB(45,60,120),Text="<",Font=FB,TextSize=15,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=1,ZIndex=47},specBtnRow); co(specPrevBtn,8); st(specPrevBtn,Color3.fromRGB(70,95,170),1,0.5)
-local specCountLbl=new("TextLabel",{Size=UDim2.fromOffset(90,30),BackgroundTransparency=1,Text="0 / 0",Font=FM,TextSize=12,TextColor3=Color3.fromRGB(200,210,240),LayoutOrder=2,ZIndex=47},specBtnRow)
-local specNextBtn=new("TextButton",{Size=UDim2.fromOffset(36,30),BackgroundColor3=Color3.fromRGB(45,60,120),Text=">",Font=FB,TextSize=15,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=3,ZIndex=47},specBtnRow); co(specNextBtn,8); st(specNextBtn,Color3.fromRGB(70,95,170),1,0.5)
-local specStopBtn=new("TextButton",{Size=UDim2.fromOffset(52,30),BackgroundColor3=PINK,Text="STOP",Font=FB,TextSize=11,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=4,ZIndex=47},specBtnRow); co(specStopBtn,8); st(specStopBtn,Color3.fromRGB(8,12,30),1.5,0.4)
+
+local specInfo=new("Frame",{Size=UDim2.fromOffset(104,36),BackgroundTransparency=1,LayoutOrder=2,ZIndex=46},specHud)
+new("UIListLayout",{Padding=UDim.new(0,1),SortOrder=Enum.SortOrder.LayoutOrder,VerticalAlignment=Enum.VerticalAlignment.Center},specInfo)
+specName=new("TextLabel",{Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Text="-",Font=FB,TextSize=13,TextColor3=Color3.new(1,1,1),TextXAlignment=Enum.TextXAlignment.Left,TextTruncate=Enum.TextTruncate.AtEnd,LayoutOrder=1,ZIndex=46},specInfo)
+specCountLbl=new("TextLabel",{Size=UDim2.new(1,0,0,14),BackgroundTransparency=1,Text="0 / 0",Font=FM,TextSize=11,TextColor3=Color3.fromRGB(170,180,215),TextXAlignment=Enum.TextXAlignment.Left,LayoutOrder=2,ZIndex=46},specInfo)
+
+local specPrevBtn=new("TextButton",{Size=UDim2.fromOffset(30,30),BackgroundColor3=Color3.fromRGB(45,60,120),Text="<",Font=FB,TextSize=14,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=3,ZIndex=47},specHud)
+co(specPrevBtn,8); st(specPrevBtn,Color3.fromRGB(70,95,170),1,0.5)
+local specNextBtn=new("TextButton",{Size=UDim2.fromOffset(30,30),BackgroundColor3=Color3.fromRGB(45,60,120),Text=">",Font=FB,TextSize=14,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=4,ZIndex=47},specHud)
+co(specNextBtn,8); st(specNextBtn,Color3.fromRGB(70,95,170),1,0.5)
+local specStopBtn=new("TextButton",{Size=UDim2.fromOffset(48,30),BackgroundColor3=PINK,Text="STOP",Font=FB,TextSize=10,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=5,ZIndex=47},specHud)
+co(specStopBtn,8); st(specStopBtn,Color3.fromRGB(8,12,30),1.5,0.4)
+
 makeDrag(specHud,specAvatar); makeDrag(specHud,specName)
 
 local function specTargets() local out={}; for _,p in ipairs(Players:GetPlayers()) do if p~=LP then local ch=p.Character; local hum=ch and ch:FindFirstChildOfClass("Humanoid"); if hum and hum.Health>0 then table.insert(out,p) end end end; table.sort(out,function(a,b) return tostring(a.Name):lower()<tostring(b.Name):lower() end); return out end
@@ -424,7 +434,7 @@ local LAYOUT={
   {"B","Stop Spectate",function() stopSpec() end,true},
   {"B","TP ke Spec Target",function() if specSelected then tpToPlayer(specSelected) end end},
   {"SL","Spec Max Zoom","specMaxZoom",100,10000," stud"},
-  {"N","Kamera ikuti target. Drag/pinch bebas. HUD muncul dengan avatar + nama + tombol ◀ ▶ ganti target tanpa stop. Auto-pindah kalau target mati/keluar."},
+  {"N","Kamera ikuti target. Drag/pinch bebas. HUD muncul di tengah bawah dengan avatar + nama + tombol ◀ ▶ ganti target tanpa stop. Auto-pindah kalau target mati/keluar."},
   {"S","PROTECTION"},
   {"T","Anti-Freeze","antiFreeze"},{"T","Anti-Ragdoll","antiRagdoll"},{"T","Anti-Void","antiVoid"},
   {"T","Anti-TP-Back","antiTpBack"},{"T","Auto-Respawn","autoRespawn"},{"T","Anti-AFK","antiAfk"},
