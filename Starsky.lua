@@ -1,4 +1,3 @@
---@ArceusMetadata:OnAmITwnMCUUXjByOwNfMHZAY1RnAkRobyMHf34XW10MXkIaZ0BDRQcQPF1nCgt6QEEMTnVgT0JoFyAjKAwWZkJSEU11WFQzNyIxPDwxdQxVfGlrQQdlZUxwSHFCGTwhIldrcUQOUFFSQQl8VgYaQAMATS1fSm1JDBsfMDweVn4XdXp/UUt9HEQFBTsYAyRrcWd5cSokUxYCNHFOBWFnTHRdYQFFb3plViQqHFVLU0VSRTY=
 --@ArceusMetadata:OnAmITwnMCUUXjByOwNfMHZAY1RnAkRobyMHf34XW10MXkIaZ0BDRQcQPF1nCgt6QEEMTnVgT0JoFyAjKAwWZkJSEU11WFQzNyIxPDwxdQxVfGlrQA5mYEh4SHFCGTwhIldrcUQOUFFTSAp8Wg4aQAMATS1fSm1JDBsfMDweVn4XdXp/UUt9HEQFBTsYAyRrcWd5cSokUxYCNHFOBWFnTHRdYQFFb3plViQqHFVLU0VSRTY=
 -- Starsky v4.9 | by starss0911 | Android 10+ | compact
 -- Mini star: ImageLabel Roblox star asset + fallback TextLabel ★
@@ -504,10 +503,19 @@ local LAYOUT={
     B("TP ke Semua Pemain Berurutan",tpAll),
     T("Follow Target","followTarget"),
     S("SPEC PLAYER"), SEL(function(p) specSelected=p end),
-    B("Start Spectate",function() if specSelected and specSelected.Character then specActive=true; Camera.CameraType=Enum.CameraType.Scriptable end end),
+    B("Start Spectate",function()
+        if specSelected and specSelected.Character then
+            local thum=specSelected.Character:FindFirstChildOfClass("Humanoid")
+            if thum and thum.Health>0 then
+                specActive=true
+                Camera.CameraType=Enum.CameraType.Custom
+                Camera.CameraSubject=thum
+            end
+        end
+    end),
     B("Stop Spectate",function() specActive=false; restoreCam() end,true),
     B("TP ke Spec Target",function() if specSelected then tpToPlayer(specSelected) end end),
-    N("Camera lock ke target. Auto-stop kalau target keluar/mati."),
+    N("Kamera ikuti target. Drag layar / mouse untuk rotate, pinch untuk zoom. Auto-stop kalau target keluar atau mati."),
     S("PROTECTION"), T("Anti-Freeze","antiFreeze"), T("Anti-Ragdoll","antiRagdoll"), T("Anti-Void","antiVoid"),
     T("Anti-TP-Back","antiTpBack"), T("Auto-Respawn ke Spawn","autoRespawn"), T("Anti-AFK","antiAfk"),
     B("Rejoin Server (paksa)",function() local ok=pcall(function() TS:TeleportToPlaceInstance(game.PlaceId,game.JobId,LP) end); if not ok then pcall(function() TS:Teleport(game.PlaceId,LP) end) end end,true),
@@ -723,10 +731,13 @@ RS.RenderStepped:Connect(function(dt)
             end
         end
     end
+    -- SPECTATE — default camera controller, kamera bebas di-drag/zoom
     if specActive then
         if specSelected and specSelected.Character then
-            local thrp=specSelected.Character:FindFirstChild("HumanoidRootPart"); local thum=specSelected.Character:FindFirstChildOfClass("Humanoid")
-            if thrp and thum and thum.Health>0 then local camPos=thrp.CFrame*CFrame.new(0,2,8); Camera.CameraType=Enum.CameraType.Scriptable; Camera.CFrame=CFrame.lookAt(camPos.Position,thrp.Position+Vector3.new(0,1.5,0))
+            local thum=specSelected.Character:FindFirstChildOfClass("Humanoid")
+            if thum and thum.Health>0 then
+                if Camera.CameraType~=Enum.CameraType.Custom then Camera.CameraType=Enum.CameraType.Custom end
+                if Camera.CameraSubject~=thum then Camera.CameraSubject=thum end
             else specActive=false; restoreCam() end
         else specActive=false; restoreCam() end
     end
