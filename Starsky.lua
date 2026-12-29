@@ -14,6 +14,12 @@ local C={espMaster=false,boxOutline=true,boxFill=false,healthBar=true,healthText
 local Themes={{"Midnight Star",{8,14,40},{255,255,255}},{"Neon Ocean",{4,18,38},{0,225,255}},{"Royal Violet",{18,8,44},{190,90,255}},{"Ember Flame",{24,8,4},{255,150,0}},{"Toxic Lime",{6,22,8},{150,255,0}},{"Blood Moon",{26,4,8},{255,50,70}},{"Cyber Gold",{14,14,26},{255,210,0}},{"Arctic Spark",{8,18,30},{110,230,255}}}
 local TIdx=C.themeIndex; local PINK=Color3.fromRGB(255,65,120)
 
+-- KEY SETS: global vs map vs always-skip
+local MAP_KEYS={"tpSlots","tpBack","tpUp","specMaxZoom","tpDelay","unlimitedRounds","rounds","waitStart","espMaxDist","espOffscreen","followTarget"}
+local SKIP_SAVE={"tpSlots","autoPlay"}
+local function mkset(list) local s={} for _,k in ipairs(list) do s[k]=true end return s end
+local MAP_SET,SKIP_SET=mkset(MAP_KEYS),mkset(SKIP_SAVE)
+
 local function new(cl,t,p) local i=Instance.new(cl); for k,v in pairs(t) do i[k]=v end; if p then i.Parent=p end; return i end
 local function co(i,r) return new("UICorner",{CornerRadius=UDim.new(0,r)},i) end
 local function st(i,c,w,tr) return new("UIStroke",{Color=c or Color3.fromRGB(8,12,30),Thickness=w or 2,Transparency=tr or 0,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},i) end
@@ -37,7 +43,7 @@ if not parented then warn("[Starsky] cannot parent"); return end
 print("[Starsky] parented: "..pname)
 
 local function showToast(msg,color)
-    local t=new("TextLabel",{AnchorPoint=Vector2.new(0.5,0),Size=UDim2.fromOffset(260,36),Position=UDim2.new(0.5,0,0,50),BackgroundColor3=color or Color3.fromRGB(0,180,80),BorderSizePixel=0,Text=msg,Font=FB,TextSize=15,TextColor3=Color3.new(1,1,1),ZIndex=2147483647},gui)
+    local t=new("TextLabel",{AnchorPoint=Vector2.new(0.5,0),Size=UDim2.fromOffset(280,36),Position=UDim2.new(0.5,0,0,50),BackgroundColor3=color or Color3.fromRGB(0,180,80),BorderSizePixel=0,Text=msg,Font=FB,TextSize=14,TextColor3=Color3.new(1,1,1),ZIndex=2147483647},gui)
     co(t,12); task.spawn(function() task.wait(2.2); for i=1,20 do t.TextTransparency=i/20; t.BackgroundTransparency=i/20; task.wait(0.03) end; t:Destroy() end)
 end
 
@@ -48,10 +54,11 @@ local activeTab,defWalk,defJump=1,16,50
 local scriptTPUntil,lastSafe,lastPos=0,nil,nil
 local specActive,specSelected,tpTarget=false,nil,nil
 local specOrigMax,specOrigMin=nil,nil
+local specPendingUntil,specLastEnsure=0,0
 local autoPlayRun,respawnPending=false,false
 local slotContainer,slotNameBox
 local refreshSlots=function() end; local refreshSelectors=function() end; local updateFov=function() end
-local saveGlobal,loadGlobal,saveMap,loadMap; local touchConfig=function() end
+local saveGlobal,loadGlobal,saveMap,loadMap; local touchConfig=function() end; local flushSave=function() end
 local hitboxStore,hitboxActive={},false
 local specHud,specAvatar,specName,specCountLbl,specAvatarStroke
 
@@ -66,27 +73,69 @@ local function fsOK() return type(writefile)=="function" and type(readfile)=="fu
 local function saveJSON(p,t) if not fsOK() then return false end; local ok=pcall(function() if type(makefolder)=="function" and type(isfolder)=="function" and not isfolder(FOLDER) then makefolder(FOLDER) end; writefile(p,HS:JSONEncode(t)) end); return ok end
 local function loadJSON(p,d) if not fsOK() then return d end; if type(isfile)=="function" then local ok2,ex=pcall(function() return isfile(p) end); if not ok2 or not ex then return d end end; local ok,r=pcall(function() return HS:JSONDecode(readfile(p)) end); if ok and type(r)=="table" then return r end; return d end
 
-local function ensureStream(pos) if workspace.StreamingEnabled and pos then pcall(function() workspace:RequestStreamAroundAsync(pos,5) end) end end
-
-local function getChar() local ch=LP.Character; if not ch then return nil,nil,nil end; return ch,ch:FindFirstChildOfClass("Humanoid"),ch:FindFirstChild("HumanoidRootPart") end
-local function tpToPos(pos) if not pos then return end; ensureStream(pos); local _,_,hrp=getChar(); if not hrp then return end; scriptTPUntil=tick()+0.6; hrp.CFrame=CFrame.new(pos); lastPos=pos end
-local function tpToPlayer(p)
-    if not p or not p.Character then return end
-    ensureStream(p.Character:GetPivot().Position)
-    local thrp=p.Character:FindFirstChild("HumanoidRootPart")
-    if not thrp then local t=tick(); while not thrp and tick()-t<3 do task.wait(0.1); thrp=p.Character and p.Character:FindFirstChild("HumanoidRootPart") end end
-    if not thrp then return end
-    ensureStream(thrp.Position); local _,_,hrp=getChar()
-    if hrp then scriptTPUntil=tick()+0.6; hrp.CFrame=thrp.CFrame*getTpOffset() end
+-- STREAMING HELPER
+local function ensureStream(pos,waitSec)
+    if not pos then return end
+    if workspace.StreamingEnabled then
+        pcall(function() workspace:RequestStreamAroundAsync(pos,5) end)
+        if waitSec and waitSec>0 then task.wait(waitSec) end
+    end
 end
-local function tpAll() task.spawn(function() for _,p in ipairs(Players:GetPlayers()) do if p~=LP then tpToPlayer(p); task.wait(0.45) end end end) end
+local function getChar() local ch=LP.Character; if not ch then return nil,nil,nil end; return ch,ch:FindFirstChildOfClass("Humanoid"),ch:FindFirstChild("HumanoidRootPart") end
+local function getCharPos(ch)
+    if not ch then return nil end
+    local hrp=ch:FindFirstChild("HumanoidRootPart"); if hrp then return hrp.Position end
+    local ok,pv=pcall(function() return ch:GetPivot().Position end); if ok and pv and pv.Magnitude>0 then return pv end
+    local b=ch:FindFirstChildWhichIsA("BasePart"); if b then return b.Position end
+    return nil
+end
+
+-- TP streaming-aware retry
+local function tpToPos(pos)
+    if not pos then return false end
+    local _,_,hrp0=getChar(); if not hrp0 then return false end
+    ensureStream(pos,0.5); scriptTPUntil=tick()+2.0
+    for attempt=1,4 do
+        local _,_,hrp=getChar(); if not hrp then return false end
+        pcall(function() hrp.Anchored=true end); pcall(function() hrp.AssemblyLinearVelocity=Vector3.zero end); pcall(function() hrp.Velocity=Vector3.zero end)
+        pcall(function() hrp.CFrame=CFrame.new(pos) end); task.wait(0.06); pcall(function() hrp.Anchored=false end); lastPos=pos; task.wait(0.28)
+        local _,_,hrp2=getChar(); if hrp2 and (hrp2.Position-pos).Magnitude<50 then return true end
+    end
+    return false
+end
+local function tpToPlayer(p,quick)
+    if not p or not p.Character then return false end
+    local _,_,hrp0=getChar(); if not hrp0 then return false end
+    local offset=getTpOffset(); local maxAttempts=quick and 2 or 5
+    local basePos=getCharPos(p.Character); local far=basePos and (basePos-hrp0.Position).Magnitude>150
+    scriptTPUntil=tick()+6.0
+    for attempt=1,maxAttempts do
+        if not p or not p.Character then return false end
+        local curPos=getCharPos(p.Character); if curPos then ensureStream(curPos, far and 0.9 or 0.15) end
+        local thrp=p.Character:FindFirstChild("HumanoidRootPart")
+        if not thrp then local waited=0; while not thrp and waited<2.5 do task.wait(0.15); waited=waited+0.15; local cp=getCharPos(p.Character); if cp then ensureStream(cp,0) end; thrp=p.Character and p.Character:FindFirstChild("HumanoidRootPart") end end
+        if thrp then
+            local dest=thrp.CFrame*offset; local _,_,hrp=getChar(); if not hrp then return false end
+            pcall(function() hrp.Anchored=true end); pcall(function() hrp.AssemblyLinearVelocity=Vector3.zero end); pcall(function() hrp.Velocity=Vector3.zero end)
+            pcall(function() hrp.CFrame=dest end); task.wait(0.07); pcall(function() hrp.Anchored=false end); lastPos=dest.Position; task.wait(0.32)
+            local _,_,hrp2=getChar(); if hrp2 and (hrp2.Position-dest.Position).Magnitude<80 then return true end
+        end
+        task.wait(0.1)
+    end
+    return false
+end
+local function tpAll() task.spawn(function() for _,p in ipairs(Players:GetPlayers()) do if p~=LP then tpToPlayer(p,true); task.wait(0.55) end end end) end
 local function tpToFurthest()
     local _,_,hrp=getChar(); if not hrp then return end
     local best,bestD=nil,-1
     for _,p in ipairs(Players:GetPlayers()) do if p~=LP and p.Character then local h=p.Character:FindFirstChild("HumanoidRootPart"); local hu=p.Character:FindFirstChildOfClass("Humanoid"); if h and hu and hu.Health>0 then local d=(h.Position-hrp.Position).Magnitude; if d>bestD then bestD=d; best=p end end end end
     if best then tpToPlayer(best) end
 end
-local function tpToRandom() local list={}; for _,p in ipairs(Players:GetPlayers()) do if p~=LP and p.Character then local h=p.Character:FindFirstChild("HumanoidRootPart"); local hu=p.Character:FindFirstChildOfClass("Humanoid"); if h and hu and hu.Health>0 then table.insert(list,p) end end end; if #list>0 then tpToPlayer(list[math.random(1,#list)]) end end
+local function tpToRandom()
+    local list={}
+    for _,p in ipairs(Players:GetPlayers()) do if p~=LP and p.Character then local h=p.Character:FindFirstChild("HumanoidRootPart"); local hu=p.Character:FindFirstChildOfClass("Humanoid"); if h and hu and hu.Health>0 then table.insert(list,p) end end end
+    if #list>0 then tpToPlayer(list[math.random(1,#list)]) end
+end
 local function natSort(a,b) local an,bn=tonumber(string.match(a,"%d+") or ""),tonumber(string.match(b,"%d+") or ""); if an and bn and an~=bn then return an<bn end; return a<b end
 local function slotNames() local n={}; for k in pairs(C.tpSlots) do table.insert(n,k) end; table.sort(n,natSort); return n end
 local function startAutoPlay()
@@ -111,24 +160,20 @@ local function findAimTarget()
     local best,bestPos=nil,nil; local vp=Camera.ViewportSize; local cx,cy=vp.X/2,vp.Y/2
     if C.aimUnlimited then
         local bestD=math.huge
-        for _,p in ipairs(Players:GetPlayers()) do
-            if p~=LP then local same=p.Team and LP.Team and p.Team==LP.Team
-                if not (C.teamCheck and same) then local ch=p.Character; local hum=ch and ch:FindFirstChildOfClass("Humanoid"); local hrp=ch and ch:FindFirstChild("HumanoidRootPart"); local head=ch and ch:FindFirstChild("Head")
-                    if ch and hum and hum.Health>0 and hrp then local part=(C.aimPart=="Torso") and hrp or (head or hrp); local d=(part.Position-Camera.CFrame.Position).Magnitude; if d<bestD then bestD=d; best=p; bestPos=part.Position end end
-                end
+        for _,p in ipairs(Players:GetPlayers()) do if p~=LP then local same=p.Team and LP.Team and p.Team==LP.Team
+            if not (C.teamCheck and same) then local ch=p.Character; local hum=ch and ch:FindFirstChildOfClass("Humanoid"); local hrp=ch and ch:FindFirstChild("HumanoidRootPart"); local head=ch and ch:FindFirstChild("Head")
+                if ch and hum and hum.Health>0 and hrp then local part=(C.aimPart=="Torso") and hrp or (head or hrp); local d=(part.Position-Camera.CFrame.Position).Magnitude; if d<bestD then bestD=d; best=p; bestPos=part.Position end end
             end
-        end
+        end end
     else
         local bestD=C.aimFov
-        for _,p in ipairs(Players:GetPlayers()) do
-            if p~=LP then local same=p.Team and LP.Team and p.Team==LP.Team
-                if not (C.teamCheck and same) then local ch=p.Character; local hum=ch and ch:FindFirstChildOfClass("Humanoid"); local hrp=ch and ch:FindFirstChild("HumanoidRootPart"); local head=ch and ch:FindFirstChild("Head")
-                    if ch and hum and hum.Health>0 and hrp then local part=(C.aimPart=="Torso") and hrp or (head or hrp); local sp2,on=Camera:WorldToViewportPoint(part.Position)
-                        if on and sp2.Z>0 then local d=math.sqrt((sp2.X-cx)^2+(sp2.Y-cy)^2); if d<=bestD then bestD=d; best=p; bestPos=part.Position end end
-                    end
+        for _,p in ipairs(Players:GetPlayers()) do if p~=LP then local same=p.Team and LP.Team and p.Team==LP.Team
+            if not (C.teamCheck and same) then local ch=p.Character; local hum=ch and ch:FindFirstChildOfClass("Humanoid"); local hrp=ch and ch:FindFirstChild("HumanoidRootPart"); local head=ch and ch:FindFirstChild("Head")
+                if ch and hum and hum.Health>0 and hrp then local part=(C.aimPart=="Torso") and hrp or (head or hrp); local sp2,on=Camera:WorldToViewportPoint(part.Position)
+                    if on and sp2.Z>0 then local d=math.sqrt((sp2.X-cx)^2+(sp2.Y-cy)^2); if d<=bestD then bestD=d; best=p; bestPos=part.Position end end
                 end
             end
-        end
+        end end
     end
     return best,bestPos
 end
@@ -156,29 +201,36 @@ local flyBV,flyBG,flyVert=nil,nil,0
 local function startFly()
     local _,hum,hrp=getChar(); if not hrp or not hum or (flyBV and flyBV.Parent) then return end
     flyBV=new("BodyVelocity",{Name="StarskyFly",MaxForce=Vector3.new(1e5,1e5,1e5),Velocity=Vector3.zero},hrp)
-    flyBG=new("BodyGyro",{Name="StarskyGyro",MaxTorque=Vector3.new(1e5,1e5,1e5),P=1e4},hrp)
-    flyVert=0; hum.PlatformStand=true
+    flyBG=new("BodyGyro",{Name="StarskyGyro",MaxTorque=Vector3.new(1e5,1e5,1e5),P=1e4},hrp); flyVert=0; hum.PlatformStand=true
 end
 local function stopFly() if flyBV then pcall(function() flyBV:Destroy() end); flyBV=nil end; if flyBG then pcall(function() flyBG:Destroy() end); flyBG=nil end; local _,hum=getChar(); if hum then hum.PlatformStand=false end; flyVert=0 end
 local function updateFly()
     if not flyBV then return end
     if not flyBV.Parent then flyBV=nil; if flyBG then flyBG=nil end; return end
     local _,hum,hrp=getChar(); if not hrp then return end
-    local look=Camera.CFrame.LookVector; local right=Camera.CFrame.RightVector
-    local hs=Vector2.zero
+    local look=Camera.CFrame.LookVector; local right=Camera.CFrame.RightVector; local hs=Vector2.zero
     local ok,pad=pcall(function() return UIS:GetGamepadState(Enum.UserInputType.Gamepad1) end)
     if ok and pad and pad[Enum.KeyCode.Thumbstick1] then local p=pad[Enum.KeyCode.Thumbstick1].Position; hs=Vector2.new(p.X,p.Y) end
     if hs.Magnitude<0.05 and hum then local md=hum.MoveDirection; if md.Magnitude>0.01 then hs=Vector2.new(md:Dot(right),-md:Dot(look)) end end
     local vert=flyVert
     if ok and pad and pad[Enum.KeyCode.Thumbstick2] then vert=-pad[Enum.KeyCode.Thumbstick2].Position.Y end
-    if UIS:IsKeyDown(Enum.KeyCode.Space) then vert=1 end
-    if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then vert=-1 end
+    if UIS:IsKeyDown(Enum.KeyCode.Space) then vert=1 end; if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then vert=-1 end
     local dir=Vector3.zero; if hs.Magnitude>0.05 then dir=look*(-hs.Y)*C.flySpeed+right*hs.X*C.flySpeed end; dir+=Vector3.new(0,vert*C.flySpeed,0)
     flyBV.Velocity=dir; flyBG.CFrame=CFrame.new(hrp.Position,hrp.Position+look)
 end
 
+local function clearAfkFlags() for _,n in ipairs({"Idled","Idle","AFK","AFKValue","IsIdle"}) do local v=LP:FindFirstChild(n); if v and v:IsA("BoolValue") and v.Value then v.Value=false end end end
+local function antiAfkTick()
+    pcall(function() VU:CaptureController() end); pcall(function() VU:ClickButton1(Vector2.new(0,0)) end)
+    pcall(function() VU:Button1Down(Vector2.new(0,0)) end); pcall(function() VU:Button1Up(Vector2.new(0,0)) end)
+    pcall(function() if type(mousemoverel)=="function" then mousemoverel(1,0); mousemoverel(-1,0) end end)
+    clearAfkFlags()
+    local _,hum,hrp=getChar()
+    if hum and hrp and hum.Health>0 then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end); pcall(function() hrp.AssemblyLinearVelocity=hrp.AssemblyLinearVelocity+Vector3.new(0,0.15,0) end) end
+end
+
 task.spawn(function() local ch=LP.Character or LP.CharacterAdded:Wait(); local h=ch and ch:WaitForChild("Humanoid",10); if h then defWalk=h.WalkSpeed; defJump=h.JumpPower end end)
-LP.CharacterAdded:Connect(function(ch) task.wait(0.5); local h=ch:FindFirstChildOfClass("Humanoid"); if h then defWalk=h.WalkSpeed; defJump=h.JumpPower end; lastPos=nil; lastSafe=nil; flyBV=nil; flyBG=nil; flyVert=0; if C.fly then task.wait(0.3); startFly() end end)
+LP.CharacterAdded:Connect(function(ch) task.wait(0.5); local h=ch:FindFirstChildOfClass("Humanoid"); if h then defWalk=h.WalkSpeed; defJump=h.JumpPower end; lastPos=nil; lastSafe=nil; flyBV=nil; flyBG=nil; flyVert=0; clearAfkFlags(); if C.fly then task.wait(0.3); startFly() end end)
 
 local espLayer=new("Frame",{Name="ESPLayer",Size=UDim2.fromScale(1,1),BackgroundTransparency=1,Active=false,ClipsDescendants=false,ZIndex=1},gui)
 local fovCircle=new("Frame",{AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.fromOffset(300,300),BackgroundTransparency=1,BorderSizePixel=0,Visible=false,ZIndex=40},gui)
@@ -223,15 +275,20 @@ resizeBtn.InputBegan:Connect(function(inp) if inp.UserInputType==Enum.UserInputT
 UIS.InputChanged:Connect(function(inp) if resizing and (inp.UserInputType==Enum.UserInputType.MouseMovement or inp.UserInputType==Enum.UserInputType.Touch) then local d=inp.Position-resStart; panel.Size=UDim2.fromOffset(cl(resSize.X+d.X,280,Camera.ViewportSize.X-20),cl(resSize.Y+d.Y,260,Camera.ViewportSize.Y-20)) end end)
 UIS.InputEnded:Connect(function(inp) if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch then resizing=false end end)
 
+local function specAllPlayers()
+    local out={}
+    for _,p in ipairs(Players:GetPlayers()) do if p~=LP then table.insert(out,p) end end
+    table.sort(out,function(a,b) return tostring(a.Name):lower()<tostring(b.Name):lower() end)
+    return out
+end
 local function stopSpec()
     if not specActive then return end
-    specActive=false
+    specActive=false; specPendingUntil=0
     if specOrigMax then pcall(function() LP.CameraMaxZoomDistance=specOrigMax; LP.CameraMinZoomDistance=specOrigMin or 0.5 end); specOrigMax=nil; specOrigMin=nil end
     restoreCam(); if specHud and specHud.Visible then specHud.Visible=false end
 end
 local function closeAll()
-    if C.autoSave and saveGlobal then pcall(saveGlobal) end
-    if C.autoSaveMap and saveMap then pcall(saveMap) end
+    flushSave(true)
     stopFly(); stopSpec(); alive=false; hitboxRestore()
     for _,e in pairs(espObjs) do
         if e.highlight then pcall(function() e.highlight:Destroy() end) end
@@ -244,50 +301,42 @@ local function closeAll()
 end
 closeBtn.MouseButton1Click:Connect(closeAll)
 
--- SPECTATE HUD — bar horizontal ringkas, tengah bawah
+-- SPECTATE HUD (bar horizontal tengah bawah)
 specHud=new("Frame",{AnchorPoint=Vector2.new(0.5,1),Size=UDim2.fromOffset(300,58),Position=UDim2.new(0.5,0,1,-18),BackgroundColor3=Color3.fromRGB(12,18,48),BorderSizePixel=0,Visible=false,ZIndex=45},gui)
 co(specHud,14); st(specHud,Color3.fromRGB(139,92,246),1.5,0.2); bindBg(specHud,"panel")
 new("UIPadding",{PaddingTop=UDim.new(0,8),PaddingBottom=UDim.new(0,8),PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,10)},specHud)
 new("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder,VerticalAlignment=Enum.VerticalAlignment.Center},specHud)
-
-specAvatar=new("ImageLabel",{Size=UDim2.fromOffset(42,42),BackgroundColor3=Color3.fromRGB(30,40,90),BorderSizePixel=0,Image="",ScaleType=Enum.ScaleType.Crop,LayoutOrder=1,ZIndex=46},specHud)
-co(specAvatar,21)
+specAvatar=new("ImageLabel",{Size=UDim2.fromOffset(42,42),BackgroundColor3=Color3.fromRGB(30,40,90),BorderSizePixel=0,Image="",ScaleType=Enum.ScaleType.Crop,LayoutOrder=1,ZIndex=46},specHud); co(specAvatar,21)
 specAvatarStroke=new("UIStroke",{Color=Color3.fromRGB(139,92,246),Thickness=1.5,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},specAvatar)
 table.insert(accentBinds,function() specAvatarStroke.Color=A() end)
-
 local specInfo=new("Frame",{Size=UDim2.fromOffset(104,36),BackgroundTransparency=1,LayoutOrder=2,ZIndex=46},specHud)
 new("UIListLayout",{Padding=UDim.new(0,1),SortOrder=Enum.SortOrder.LayoutOrder,VerticalAlignment=Enum.VerticalAlignment.Center},specInfo)
 specName=new("TextLabel",{Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Text="-",Font=FB,TextSize=13,TextColor3=Color3.new(1,1,1),TextXAlignment=Enum.TextXAlignment.Left,TextTruncate=Enum.TextTruncate.AtEnd,LayoutOrder=1,ZIndex=46},specInfo)
 specCountLbl=new("TextLabel",{Size=UDim2.new(1,0,0,14),BackgroundTransparency=1,Text="0 / 0",Font=FM,TextSize=11,TextColor3=Color3.fromRGB(170,180,215),TextXAlignment=Enum.TextXAlignment.Left,LayoutOrder=2,ZIndex=46},specInfo)
-
-local specPrevBtn=new("TextButton",{Size=UDim2.fromOffset(30,30),BackgroundColor3=Color3.fromRGB(45,60,120),Text="<",Font=FB,TextSize=14,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=3,ZIndex=47},specHud)
-co(specPrevBtn,8); st(specPrevBtn,Color3.fromRGB(70,95,170),1,0.5)
-local specNextBtn=new("TextButton",{Size=UDim2.fromOffset(30,30),BackgroundColor3=Color3.fromRGB(45,60,120),Text=">",Font=FB,TextSize=14,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=4,ZIndex=47},specHud)
-co(specNextBtn,8); st(specNextBtn,Color3.fromRGB(70,95,170),1,0.5)
-local specStopBtn=new("TextButton",{Size=UDim2.fromOffset(48,30),BackgroundColor3=PINK,Text="STOP",Font=FB,TextSize=10,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=5,ZIndex=47},specHud)
-co(specStopBtn,8); st(specStopBtn,Color3.fromRGB(8,12,30),1.5,0.4)
-
+local specPrevBtn=new("TextButton",{Size=UDim2.fromOffset(30,30),BackgroundColor3=Color3.fromRGB(45,60,120),Text="<",Font=FB,TextSize=14,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=3,ZIndex=47},specHud); co(specPrevBtn,8); st(specPrevBtn,Color3.fromRGB(70,95,170),1,0.5)
+local specNextBtn=new("TextButton",{Size=UDim2.fromOffset(30,30),BackgroundColor3=Color3.fromRGB(45,60,120),Text=">",Font=FB,TextSize=14,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=4,ZIndex=47},specHud); co(specNextBtn,8); st(specNextBtn,Color3.fromRGB(70,95,170),1,0.5)
+local specStopBtn=new("TextButton",{Size=UDim2.fromOffset(48,30),BackgroundColor3=PINK,Text="STOP",Font=FB,TextSize=10,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false,LayoutOrder=5,ZIndex=47},specHud); co(specStopBtn,8); st(specStopBtn,Color3.fromRGB(8,12,30),1.5,0.4)
 makeDrag(specHud,specAvatar); makeDrag(specHud,specName)
 
-local function specTargets() local out={}; for _,p in ipairs(Players:GetPlayers()) do if p~=LP then local ch=p.Character; local hum=ch and ch:FindFirstChildOfClass("Humanoid"); if hum and hum.Health>0 then table.insert(out,p) end end end; table.sort(out,function(a,b) return tostring(a.Name):lower()<tostring(b.Name):lower() end); return out end
 local function startSpec()
-    if not (specSelected and specSelected.Character) then return end
-    ensureStream(specSelected.Character:GetPivot().Position)
-    local thum=specSelected.Character:FindFirstChildOfClass("Humanoid")
-    if not thum then local t=tick(); while not thum and tick()-t<3 do task.wait(0.1); thum=specSelected.Character and specSelected.Character:FindFirstChildOfClass("Humanoid") end end
-    if not thum or thum.Health<=0 then return end
+    if not specSelected then local list=specAllPlayers(); if #list==0 then return end; specSelected=list[1] end
+    if not specSelected.Character then return end
     specOrigMax=LP.CameraMaxZoomDistance; specOrigMin=LP.CameraMinZoomDistance
     pcall(function() LP.CameraMaxZoomDistance=math.max(C.specMaxZoom or 5000,1); LP.CameraMinZoomDistance=0.5 end)
-    specActive=true; Camera.CameraType=Enum.CameraType.Custom; Camera.CameraSubject=thum
-    local hrp=specSelected.Character:FindFirstChild("HumanoidRootPart")
-    if hrp then Camera.CFrame=CFrame.lookAt(hrp.Position+Vector3.new(0,5,15),hrp.Position+Vector3.new(0,1.5,0)) end
+    specActive=true; specPendingUntil=tick()+8; specLastEnsure=0
+    local pos=getCharPos(specSelected.Character); if pos then ensureStream(pos,0) end
 end
-local function specCycle(dir) local list=specTargets(); if #list==0 then stopSpec(); return end; local idx=1; for i,p in ipairs(list) do if p==specSelected then idx=i break end end; idx=((idx-1+dir)%#list)+1; specSelected=list[idx]; if specActive and specSelected.Character then ensureStream(specSelected.Character:GetPivot().Position) end end
+local function specCycle(dir)
+    local list=specAllPlayers(); if #list==0 then stopSpec(); return end
+    local idx=1; for i,p in ipairs(list) do if p==specSelected then idx=i break end end
+    idx=((idx-1+dir)%#list)+1; specSelected=list[idx]; specPendingUntil=tick()+8; specLastEnsure=0
+    if specSelected.Character then local pos=getCharPos(specSelected.Character); if pos then ensureStream(pos,0) end end
+end
 local specLastTarget=nil
 local function updateSpecHud()
     if not specActive or not specSelected then if specHud.Visible then specHud.Visible=false end; specLastTarget=nil; return end
     specHud.Visible=true
-    local list=specTargets(); local idx=0; for i,p in ipairs(list) do if p==specSelected then idx=i break end end
+    local list=specAllPlayers(); local idx=0; for i,p in ipairs(list) do if p==specSelected then idx=i break end end
     specCountLbl.Text=string.format("%d / %d",idx,#list)
     if specLastTarget~=specSelected then
         specLastTarget=specSelected; specName.Text=specSelected.Name; local uid=specSelected.UserId
@@ -409,6 +458,75 @@ local function makeChoice(parent,label,key,opts,order)
     apply(); table.insert(stateRefresh,apply); table.insert(accentBinds,apply)
 end
 
+-- SAVE / LOAD — GLOBAL = semua kecuali SKIP_SAVE. MAP = hanya MAP_KEYS. Load order: global dulu, map override.
+local function snapshot(keys)
+    local out={}
+    for k,v in pairs(C) do
+        if not SKIP_SET[k] and (not keys or keys[k]) then
+            if type(v)=="table" then local inner={}; for k2,v2 in pairs(v) do inner[k2]=v2 end; out[k]=inner
+            else out[k]=v end
+        end
+    end
+    return out
+end
+local function applySaved(d,keys)
+    if type(d)~="table" then return false end
+    local changed=false
+    for k,v in pairs(d) do
+        if C[k]~=nil and not SKIP_SET[k] and (not keys or keys[k]) then
+            if type(C[k])=="table" and type(v)=="table" then for k2,v2 in pairs(v) do C[k][k2]=v2 end
+            else C[k]=v end
+            changed=true
+        end
+    end
+    return changed
+end
+saveGlobal=function() return saveJSON(globalPath,{v=4.9,data=snapshot(nil)}) end
+loadGlobal=function()
+    local d=loadJSON(globalPath,nil); if type(d)~="table" then return false end
+    local data=type(d.data)=="table" and d.data or d
+    local ok=applySaved(data,nil); if not ok then return false end
+    C.autoPlay=false; TIdx=C.themeIndex or 1; return true
+end
+saveMap=function()
+    local out={v=4.9,data=snapshot(MAP_SET)}
+    out.data.tpSlots=C.tpSlots or {}
+    return saveJSON(mapPath,out)
+end
+loadMap=function()
+    local d=loadJSON(mapPath,nil); if type(d)~="table" then return false end
+    local data=type(d.data)=="table" and d.data or d
+    if type(data.tpSlots)=="table" then C.tpSlots=data.tpSlots end
+    return applySaved(data,MAP_SET)
+end
+refreshAll(); refreshAccent(); refreshBg(); applyTabState(); updateFov()
+local function applyLoadedLiveState()
+    local _,hum=getChar(); if hum and not C.fly then hum.PlatformStand=false end
+    refreshAll(); refreshAccent(); refreshBg(); applyTabState(); updateFov(); refreshSlots()
+end
+
+-- DEBOUNCE TRAILING 0.4s — kumpulin perubahan cepat, satu save di ujung
+local pendG,pendM,timG,timM=false,false,nil,nil
+touchConfig=function()
+    if C.autoSave and saveGlobal then
+        pendG=true
+        if timG then pcall(function() task.cancel(timG) end) end
+        timG=task.delay(0.4,function() pendG=false; timG=nil; if C.autoSave then pcall(saveGlobal) end end)
+    end
+    if C.autoSaveMap and saveMap then
+        pendM=true
+        if timM then pcall(function() task.cancel(timM) end) end
+        timM=task.delay(0.4,function() pendM=false; timM=nil; if C.autoSaveMap then pcall(saveMap) end end)
+    end
+end
+flushSave=function(force)
+    if timG then pcall(function() task.cancel(timG) end); timG=nil; pendG=false end
+    if timM then pcall(function() task.cancel(timM) end); timM=nil; pendM=false end
+    local ag=force or (C.autoSave and saveGlobal); local am=force or (C.autoSaveMap and saveMap)
+    if ag then pcall(saveGlobal) end
+    if am then pcall(saveMap) end
+end
+
 local LAYOUT={
 [1]={
   {"S","ESP — MASTER & ELEMENT"},
@@ -420,7 +538,7 @@ local LAYOUT={
   {"SL","R","espColor.R",0,255},{"SL","G","espColor.G",0,255},{"SL","B","espColor.B",0,255},
   {"SL","Box Thickness","boxThickness",1,10},{"SL","Tracer Thickness","tracerThickness",1,10},
   {"SL","Text Size","textSize",6,24},{"SL","Chams Transparency %","chamsTransparency",0,100},
-  {"S","TELEPORT PEMAIN"},{"N","Offset teleport = TP Jarak Belakang + TP Jarak Atas. Streaming-enabled game: area target di-stream dulu sebelum TP."},
+  {"S","TELEPORT PEMAIN"},{"N","Jarak TP tak terbatas: streaming area target dulu + anchor-set-unanchor + retry 5x."},
   {"SEL",function(p) tpTarget=p end},
   {"B","TP ke Target",function() if tpTarget then tpToPlayer(tpTarget) end end},
   {"B","TP ke Semua Berurutan",tpAll},
@@ -428,22 +546,23 @@ local LAYOUT={
   {"B","TP ke Pemain Acak",tpToRandom},
   {"SL","TP Jarak Belakang","tpBack",0,500," stud"},{"SL","TP Jarak Atas","tpUp",0,200," stud"},
   {"T","Follow Target","followTarget"},
-  {"S","SPEC PLAYER"},
+  {"S","SPEC PLAYER"},{"N","Kamera bebas drag + pinch sampai Spec Max Zoom. Target jauh di-stream otomatis. Count = seluruh pemain."},
   {"SEL",function(p) specSelected=p end},
   {"B","Start Spectate",function() startSpec() end},
   {"B","Stop Spectate",function() stopSpec() end,true},
   {"B","TP ke Spec Target",function() if specSelected then tpToPlayer(specSelected) end end},
-  {"SL","Spec Max Zoom","specMaxZoom",100,10000," stud"},
-  {"N","Kamera ikuti target. Drag/pinch bebas. HUD muncul di tengah bawah dengan avatar + nama + tombol ◀ ▶ ganti target tanpa stop. Auto-pindah kalau target mati/keluar."},
+  {"SL","Spec Max Zoom","specMaxZoom",100,100000," stud"},
   {"S","PROTECTION"},
   {"T","Anti-Freeze","antiFreeze"},{"T","Anti-Ragdoll","antiRagdoll"},{"T","Anti-Void","antiVoid"},
-  {"T","Anti-TP-Back","antiTpBack"},{"T","Auto-Respawn","autoRespawn"},{"T","Anti-AFK","antiAfk"},
+  {"T","Anti-TP-Back","antiTpBack"},{"T","Auto-Respawn","autoRespawn"},
+  {"T","Anti-AFK (kuat)","antiAfk"},
+  {"N","Anti-AFK lima lapis: klik VU, mouse nudge, reset BoolValue, lompat, dorongan vertikal."},
   {"B","Rejoin Server (paksa)",function() local ok=pcall(function() TS:TeleportToPlaceInstance(game.PlaceId,game.JobId,LP) end); if not ok then pcall(function() TS:Teleport(game.PlaceId,LP) end) end end,true},
 },
 [2]={
   {"S","KECEPATAN"},{"T","Speed Hack","speedHack"},{"SL","Speed","speed",1,1000},
   {"T","Jump Power","jumpPower"},{"SL","Jump","jump",1,1000},{"T","Infinite Jump","infiniteJump"},
-  {"S","FLY — ANALOG & KAMERA 3D"},{"N","Analog kiri = horizontal relatif kamera. Kamera atas = naik, bawah = turun. Analog mundur = fly mundur. Vertikal: Thumbstick2 kanan / Space naik / Ctrl turun."},
+  {"S","FLY — ANALOG & KAMERA 3D"},{"N","Analog kiri = horizontal relatif kamera. Kamera atas = naik, bawah = turun. Analog mundur = fly mundur. Vertikal: Thumbstick2 kanan / Space / Ctrl."},
   {"T","Fly","fly",function(v) if v then startFly() else stopFly() end end},
   {"SL","Fly Speed","flySpeed",1,1000},
   {"S","LINGKUNGAN"},
@@ -451,7 +570,7 @@ local LAYOUT={
   {"T","Fullbright","fullbright"},{"T","No Fog","noFog"},
   {"S","SAVE TELEPORT — UNLIMITED"},{"N","Nama custom. Urutan natural. Tersimpan di file Map."},
   {"TB","ketik nama slot..."},
-  {"B","Simpan Posisi",function() local nm=slotNameBox and slotNameBox.Text or ""; if nm=="" then nm="slot"..tostring(#slotNames()+1) end; local _,_,hrp=getChar(); if hrp then local p=hrp.Position; C.tpSlots[nm]={x=p.X,y=p.Y,z=p.Z}; refreshSlots(); if saveMap then saveMap() end; touchConfig() end end},
+  {"B","Simpan Posisi",function() local nm=slotNameBox and slotNameBox.Text or ""; if nm=="" then nm="slot"..tostring(#slotNames()+1) end; local _,_,hrp=getChar(); if hrp then local p=hrp.Position; C.tpSlots[nm]={x=p.X,y=p.Y,z=p.Z}; refreshSlots(); pcall(saveMap); touchConfig() end end},
   {"B","Refresh Daftar Slot",function() refreshSlots() end},
   {"LB",130},
   {"T","Auto Play Save Teleport","autoPlay",function(v) if v then startAutoPlay() else autoPlayRun=false end end},
@@ -473,15 +592,15 @@ local LAYOUT={
   {"S","DIAGNOSA FILESYSTEM"},
   {"N","Filesystem: "..(fsOK() and "TERSEDIA" or "TIDAK TERSEDIA").." ("..execName..")"},
   {"N","Global: "..globalPath},{"N","Map: "..mapPath},{"N","PlaceId: "..tostring(PlaceId)},{"N","StreamingEnabled: "..tostring(workspace.StreamingEnabled)},
-  {"B","Force Save All",function() local a=saveGlobal and saveGlobal() or false; local b=saveMap and saveMap() or false; showToast((a or b) and "Settings saved" or "Save failed",(a or b) and Color3.fromRGB(0,180,80) or PINK) end},
-  {"S","PANEL SAVE — GLOBAL"},
-  {"T","Auto-Save","autoSave",function(v) if v and saveGlobal then saveGlobal(); showToast("Auto-save ON") end end},
-  {"B","Save Global",function() local ok=saveGlobal and saveGlobal() or false; showToast(ok and "Global saved" or "Global save failed",ok and Color3.fromRGB(0,180,80) or PINK) end},
-  {"B","Load Global",function() local ok=loadGlobal and loadGlobal() or false; showToast(ok and "Global loaded" or "No global save",ok and Color3.fromRGB(60,140,255) or PINK) end},
-  {"S","PANEL SAVE — MAP INI"},
-  {"T","Auto-Save Map","autoSaveMap",function(v) if v and saveMap then saveMap(); showToast("Auto-save Map ON") end end},
-  {"B","Save Map",function() local ok=saveMap and saveMap() or false; showToast(ok and "Map saved" or "Map save failed",ok and Color3.fromRGB(0,180,80) or PINK) end},
-  {"B","Load Map",function() local ok=loadMap and loadMap() or false; showToast(ok and "Map loaded" or "No map save",ok and Color3.fromRGB(60,140,255) or PINK) end},
+  {"B","Force Save All",function() flushSave(true); showToast("Saved (global + map)",Color3.fromRGB(0,180,80)) end},
+  {"S","PANEL SAVE — GLOBAL"},{"N","Semua setting global kecuali yang map-spesifik (tpSlots, tpBack, tpUp, specMaxZoom, tpDelay, rounds, waitStart, espMaxDist, espOffscreen, followTarget). Debounce 0.4s."},
+  {"T","Auto-Save","autoSave",function(v) if v then pcall(saveGlobal); showToast("Auto-save ON") end end},
+  {"B","Save Global",function() local ok=saveGlobal(); showToast(ok and "Global saved" or "Global save failed",ok and Color3.fromRGB(0,180,80) or PINK) end},
+  {"B","Load Global",function() local ok=loadGlobal(); if ok then applyLoadedLiveState() end; showToast(ok and "Global loaded" or "No global save",ok and Color3.fromRGB(60,140,255) or PINK) end},
+  {"S","PANEL SAVE — MAP INI"},{"N","Hanya key map-spesifik. Load map meng-override global, bukan menimpa setting global."},
+  {"T","Auto-Save Map","autoSaveMap",function(v) if v then pcall(saveMap); showToast("Auto-save Map ON") end end},
+  {"B","Save Map",function() local ok=saveMap(); showToast(ok and "Map saved" or "Map save failed",ok and Color3.fromRGB(0,180,80) or PINK) end},
+  {"B","Load Map",function() local ok=loadMap(); if ok then applyLoadedLiveState() end; showToast(ok and "Map loaded" or "No map save",ok and Color3.fromRGB(60,140,255) or PINK) end},
   {"S","TEMA PANEL"},{"N","Latar gelap, aksen cerah."},
 },
 }
@@ -529,26 +648,9 @@ refreshSlots=function()
         table.insert(accentBinds,function() tpB.BackgroundColor3=A(); tpB.TextColor3=ct(A()) end)
         local delB=new("TextButton",{Size=UDim2.fromOffset(44,24),Position=UDim2.new(1,-44,0,2),BackgroundColor3=PINK,Text="Hapus",Font=FB,TextSize=10,TextColor3=Color3.new(1,1,1),BorderSizePixel=0,AutoButtonColor=false},row); co(delB,6)
         tpB.MouseButton1Click:Connect(function() local p=C.tpSlots[name]; if p and type(p.x)=="number" then tpToPos(Vector3.new(p.x,p.y,p.z)) end end)
-        delB.MouseButton1Click:Connect(function() C.tpSlots[name]=nil; refreshSlots(); if saveMap then saveMap() end; touchConfig() end)
+        delB.MouseButton1Click:Connect(function() C.tpSlots[name]=nil; refreshSlots(); pcall(saveMap); touchConfig() end)
     end
 end
-
-saveGlobal=function() local copy={}; for k,v in pairs(C) do if k~="tpSlots" and k~="autoPlay" then if type(v)=="table" then local inner={}; for k2,v2 in pairs(v) do inner[k2]=v2 end; copy[k]=inner else copy[k]=v end end end; return saveJSON(globalPath,copy) end
-loadGlobal=function()
-    local d=loadJSON(globalPath,nil); if type(d)~="table" then return false end
-    for k,v in pairs(d) do if k~="tpSlots" and C[k]~=nil then if type(C[k])=="table" and type(v)=="table" then for k2,v2 in pairs(v) do C[k][k2]=v2 end else C[k]=v end end end
-    C.autoPlay=false; TIdx=C.themeIndex or 1; refreshAll(); refreshAccent(); refreshBg(); applyTabState(); updateFov()
-    local _,hum=getChar(); if hum and not C.fly then hum.PlatformStand=false end; refreshSlots(); return true
-end
-saveMap=function() return saveJSON(mapPath,{tpSlots=C.tpSlots,tpDelay=C.tpDelay,unlimitedRounds=C.unlimitedRounds,rounds=C.rounds,waitStart=C.waitStart}) end
-loadMap=function()
-    local d=loadJSON(mapPath,nil); if type(d)~="table" then return false end
-    if type(d.tpSlots)=="table" then C.tpSlots=d.tpSlots end; if type(d.tpDelay)=="number" then C.tpDelay=d.tpDelay end
-    if d.unlimitedRounds~=nil then C.unlimitedRounds=d.unlimitedRounds end; if type(d.rounds)=="number" then C.rounds=d.rounds end; if type(d.waitStart)=="number" then C.waitStart=d.waitStart end
-    refreshSlots(); refreshAll(); return true
-end
-local autoSaveCD=0
-touchConfig=function() if not (C.autoSave or C.autoSaveMap) then return end; if tick()-autoSaveCD<1 then return end; autoSaveCD=tick(); if C.autoSave and saveGlobal then saveGlobal() end; if C.autoSaveMap and saveMap then saveMap() end end
 
 local function createEsp(plr)
     local e={}
@@ -618,16 +720,21 @@ RS.RenderStepped:Connect(function(dt)
         end end
     end
     if specActive then
-        local thum=specSelected and specSelected.Character and specSelected.Character:FindFirstChildOfClass("Humanoid")
+        local target=specSelected; local thum=target and target.Character and target.Character:FindFirstChildOfClass("Humanoid")
         if thum and thum.Health>0 then
             if Camera.CameraType~=Enum.CameraType.Custom then Camera.CameraType=Enum.CameraType.Custom end
-            if Camera.CameraSubject~=thum then Camera.CameraSubject=thum end
+            if Camera.CameraSubject~=thum then
+                Camera.CameraSubject=thum
+                local hrp=target.Character:FindFirstChild("HumanoidRootPart")
+                if hrp then Camera.CFrame=CFrame.lookAt(hrp.Position+Vector3.new(0,5,15),hrp.Position+Vector3.new(0,1.5,0)) end
+            end
+            specPendingUntil=0
+        elseif tick()<specPendingUntil then
+            if tick()-specLastEnsure>1 then specLastEnsure=tick(); if target and target.Character then local pos=getCharPos(target.Character); if pos then ensureStream(pos,0) end end end
         else
-            local list=specTargets()
-            if #list>0 then
-                specSelected=list[1]; local nh=list[1].Character and list[1].Character:FindFirstChildOfClass("Humanoid")
-                if nh and nh.Health>0 then Camera.CameraType=Enum.CameraType.Custom; Camera.CameraSubject=nh end
-            else stopSpec() end
+            local list=specAllPlayers(); local found=false
+            for _,p in ipairs(list) do if p~=target then local h=p.Character and p.Character:FindFirstChildOfClass("Humanoid"); if h and h.Health>0 then specSelected=p; specPendingUntil=tick()+8; specLastEnsure=0; local pos=getCharPos(p.Character); if pos then ensureStream(pos,0) end; found=true; break end end end
+            if not found then stopSpec() end
         end
     end
     updateSpecHud()
@@ -667,15 +774,16 @@ task.spawn(function()
         elseif hitboxActive then hitboxRestore(); hitboxActive=false end
         if frame%4==0 then updateLighting() end
         if frame%13==0 and panel.Visible then refreshSelectors() end
-        if frame%130==0 and C.antiAfk then pcall(function() VU:CaptureController(); VU:ClickButton1(Vector2.new(0,0)) end) end
+        if frame%130==0 and C.antiAfk then antiAfkTick() end
     end
 end)
 
 UIS.JumpRequest:Connect(function() if not alive then return end; if C.infiniteJump then local _,hum=getChar(); if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end end end)
-LP.Idled:Connect(function() if C.antiAfk then pcall(function() VU:CaptureController(); VU:ClickButton1(Vector2.new(0,0)) end) end end)
+LP.Idled:Connect(function() if C.antiAfk then antiAfkTick() end end)
 
+-- INIT: load global -> load map -> apply
 local gLoaded=loadGlobal and loadGlobal() or false
-if loadMap then pcall(loadMap) end
-refreshAll(); refreshAccent(); refreshBg(); applyTabState(); updateFov(); refreshSlots()
-showToast(gLoaded and "Starsky v4.9 loaded • settings restored" or "Starsky v4.9 loaded")
-print("[Starsky] v4.9 ready (settings: "..(gLoaded and "restored" or "default")..")")
+local mLoaded=loadMap and loadMap() or false
+applyLoadedLiveState()
+showToast(string.format("Starsky v4.9 • %s%s",gLoaded and "G" or "-",mLoaded and "M" or "-"))
+print("[Starsky] v4.9 ready (G:"..(gLoaded and "ok" or "def").." M:"..(mLoaded and "ok" or "def")..")")
